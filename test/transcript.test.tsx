@@ -341,15 +341,28 @@ describe('the transcript page', () => {
     expect(within(panel).getByText('Positive')).toBeInTheDocument();
     expect(within(panel).getByText('Ashwagandha')).toBeInTheDocument();
     expect(within(panel).getByText(/Score 9 \/ 10/)).toBeInTheDocument();
-    const checks = within(within(panel).getByRole('list', { name: 'Checks' })).getAllByRole('listitem');
+    // At first only the missed checks, with the counts; all of them on request, missed first.
+    expect(within(panel).getByText('1 met · 1 missed · 1 could not tell')).toBeInTheDocument();
+    const checkList = () =>
+      within(within(panel).getByRole('list', { name: 'Checks' })).getAllByRole('listitem');
+    expect(checkList()).toHaveLength(1);
+    expect(checkList()[0]).toHaveTextContent('Closed the call properly');
+    const user = userEvent.setup();
+    await user.click(within(panel).getByRole('button', { name: 'Show all 3 checks' }));
+    const checks = checkList();
     expect(checks).toHaveLength(3);
-    expect(checks[0]).toHaveTextContent('Yes');
-    expect(checks[0]).toHaveTextContent('Greeted the customer');
-    expect(checks[0]).toHaveTextContent('namaste');
-    expect(checks[1]).toHaveTextContent('No');
-    expect(within(panel).getByText('The need was handled')).toBeInTheDocument();
+    expect(checks[0]).toHaveTextContent('No');
+    expect(checks[1]).toHaveTextContent('Yes');
+    expect(checks[1]).toHaveTextContent('Greeted the customer');
+    expect(checks[1]).toHaveTextContent('namaste');
+    // The scored points stay folded until asked for.
+    expect(within(panel).queryByRole('list', { name: 'Scored points' })).not.toBeInTheDocument();
+    await user.click(within(panel).getByRole('button', { name: 'Show score details (1)' }));
+    expect(within(panel).getByRole('list', { name: 'Scored points' })).toHaveTextContent(
+      'The need was handled',
+    );
 
-    await userEvent.setup().click(within(panel).getByRole('button', { name: 'Analyse again' }));
+    await user.click(within(panel).getByRole('button', { name: 'Analyse again' }));
     expect(await within(panel).findByText('Mixed')).toBeInTheDocument();
     expect(calls.find((c) => c.name === 'AnalyseRecording')?.variables).toEqual({ id: 'rec_1', force: true });
   });
