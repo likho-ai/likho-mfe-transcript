@@ -164,7 +164,7 @@ export default function App() {
           )}
           {transcript.data && (
             <>
-              {canChange && (
+              {canChange && isLatest && (
                 <Button
                   onClick={() => retransliterate.mutate({ transcriptId: transcript.data!.id })}
                   disabled={retransliterate.isPending}
