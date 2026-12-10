@@ -243,9 +243,55 @@ describe('the transcript page', () => {
       }),
     });
     page(client);
-    expect(await screen.findByRole('heading', { name: /Transcribing/ })).toBeInTheDocument();
+    const heading = await screen.findByRole('heading', { name: /Transcribing/ });
+    // Only the short status is announced, not the whole banner with its streaming lines.
+    expect(heading.closest('section')).not.toHaveAttribute('aria-live');
+    expect(screen.getByRole('status')).toHaveTextContent('Transcribing');
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Transcribe' })).not.toBeInTheDocument();
+  });
+
+  it('says why a job could not be cancelled, and offers a viewer no Cancel', async () => {
+    const job = {
+      id: 'job_1',
+      status: 'running',
+      progressSeconds: 20,
+      totalSeconds: 61.5,
+      recordingId: 'rec_1',
+      modelRegistryId: '',
+      languagePolicy: 'auto',
+      force: false,
+      errorCode: '',
+      errorMessage: '',
+      transcriptId: '',
+      createdAt: '',
+      startedAt: null,
+      finishedAt: null,
+    };
+    const { client } = fakeApi({
+      Recording: () => ({ recording: recording('transcribing', { jobs: [job] }) }),
+      CancelJob: () => new Error('The job has already finished.'),
+    });
+    const view = page(client);
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Cancel' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('The job has already finished.');
+    view.unmount();
+
+    const viewer = fakeApi({
+      Me: () => ({
+        me: {
+          id: 'usr_2',
+          email: 'v@example.test',
+          name: 'Vee',
+          role: 'viewer',
+          workspace: { id: 'wsp_1', name: 'W' },
+        },
+      }),
+      Recording: () => ({ recording: recording('transcribing', { jobs: [job] }) }),
+    });
+    page(viewer.client);
+    expect(await screen.findByRole('heading', { name: /Transcribing/ })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument());
   });
 
   it('shows a viewer the transcript without the ways to change it', async () => {

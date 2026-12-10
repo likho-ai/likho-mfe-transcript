@@ -18,15 +18,17 @@ import {
   useRetransliterate,
   useTranscript,
   useTranscriptVersions,
+  type CorrectionLayer,
   type Layer,
 } from '@likho-ai/web-sdk';
 import { ChevronLeft, Download, RefreshCw, Trash2 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { InsightsPanel } from './components/Insights';
 import { LayerToggle, Lines } from './components/Lines';
 import { LiveBanner } from './components/LiveBanner';
 import { Player, type PlayerHandle } from './components/Player';
+import { useActiveLine } from './lib/active';
 import { CHIP, clock, languageName } from './lib/format';
 import './app.css';
 
@@ -62,9 +64,29 @@ export default function App() {
   const live = useRecordingLive(id);
   const [layer, setLayerState] = useState<Layer>(readLayer);
   const [find, setFind] = useState('');
-  const [time, setTime] = useState(startAt);
   const player = useRef<PlayerHandle>(null);
-  const onTime = useCallback((seconds: number) => setTime(seconds), []);
+  const lines = useMemo(() => transcript.data?.segments ?? [], [transcript.data]);
+  // The page renders again when the line being played changes, not on every frame of the player.
+  const { activeIndex, onTime } = useActiveLine(lines, startAt);
+  const onSeek = useCallback((seconds: number) => player.current?.seek(seconds), []);
+  // The lines a person corrected to make the version being read.
+  const correctedLines = useMemo(
+    () =>
+      new Set(
+        (corrections.data ?? [])
+          .filter((c) => c.correctedTranscriptId === transcriptId)
+          .map((c) => c.segmentIndex),
+      ),
+    [corrections.data, transcriptId],
+  );
+  const correctAsync = correct.mutateAsync;
+  const onCorrect = useCallback(
+    (index: number, which: CorrectionLayer, text: string) =>
+      correctAsync({ transcriptId: transcriptId!, segmentIndex: index, layer: which, text }).then((data) =>
+        setVersion(data.correctSegment.id),
+      ),
+    [correctAsync, transcriptId],
+  );
 
   useEffect(() => {
     try {
@@ -102,13 +124,6 @@ export default function App() {
   const activeJob = rec.jobs.find((job) => job.status === 'queued' || job.status === 'running');
   const chip = CHIP[rec.status];
   const english = transcript.data?.language.decodedAs === 'en';
-  const lines = transcript.data?.segments ?? [];
-  // The lines a person corrected to make the version being read.
-  const correctedLines = new Set(
-    (corrections.data ?? [])
-      .filter((c) => c.correctedTranscriptId === transcriptId)
-      .map((c) => c.segmentIndex),
-  );
   const correctedVersions = new Map((corrections.data ?? []).map((c) => [c.correctedTranscriptId, c]));
   const isLatest = transcriptId === rec.latestTranscriptId;
   // A viewer reads, plays and downloads; nothing that changes the recording is shown to them.
@@ -198,7 +213,9 @@ export default function App() {
         </div>
       </header>
 
-      {activeJob && <LiveBanner jobId={activeJob.id} status={activeJob.status} layer={layer} />}
+      {activeJob && (
+        <LiveBanner jobId={activeJob.id} status={activeJob.status} layer={layer} canChange={canChange} />
+      )}
 
       {rec.playbackUrl && (
         <Player
@@ -256,24 +273,12 @@ export default function App() {
                 <Lines
                   lines={lines}
                   layer={english ? 'roman' : layer}
-                  currentTime={time}
-                  onSeek={(s) => player.current?.seek(s)}
+                  activeIndex={activeIndex}
+                  onSeek={onSeek}
                   highlight={find}
                   corrected={correctedLines}
                   saving={correct.isPending}
-                  onCorrect={
-                    canChange && isLatest && !activeJob
-                      ? (index, which, text) =>
-                          correct
-                            .mutateAsync({
-                              transcriptId: transcriptId!,
-                              segmentIndex: index,
-                              layer: which,
-                              text,
-                            })
-                            .then((data) => setVersion(data.correctSegment.id))
-                      : undefined
-                  }
+                  onCorrect={canChange && isLatest && !activeJob ? onCorrect : undefined}
                 />
                 {correct.error && (
                   <p role="alert" className="mt-2 text-sm text-[var(--likho-status-failed-ink)]">
