@@ -1,5 +1,5 @@
 import type { CorrectionLayer, Layer, Line } from '@likho-ai/web-sdk';
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { memo, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { clock } from '../lib/format';
 
 /** A line being corrected: the text of one layer, as the person types it. */
@@ -91,10 +91,114 @@ export function LayerToggle({
   );
 }
 
-export function Lines({
+type Editing = { index: number; layer: CorrectionLayer } | null;
+
+/** One line of the transcript: rendered again only when its own props change. */
+const Row = memo(function Row({
+  line,
+  layer,
+  active,
+  onSeek,
+  fadeIn,
+  corrected,
+  editingLayer,
+  setEditing,
+  onCorrect,
+  saving,
+}: {
+  line: Line;
+  layer: Layer;
+  active: boolean;
+  onSeek: (seconds: number) => void;
+  fadeIn: boolean;
+  corrected: boolean;
+  /** The layer of this line being corrected, if one is. */
+  editingLayer: CorrectionLayer | null;
+  setEditing: (editing: Editing) => void;
+  onCorrect?: (index: number, layer: CorrectionLayer, text: string) => Promise<unknown>;
+  saving: boolean;
+}) {
+  const row = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    if (active) row.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [active]);
+  return (
+    <li
+      ref={row}
+      aria-current={active ? 'true' : undefined}
+      className={`grid grid-cols-[auto_1fr] gap-x-4 px-3 py-3 ${active ? 'rounded-input bg-active-row' : ''} ${fadeIn ? 'fade-in' : ''}`}
+    >
+      <button
+        type="button"
+        onClick={() => onSeek(line.startSeconds)}
+        className="mt-0.5 font-mono text-sm tabular-nums text-link hover:underline"
+        aria-label={`Play from ${clock(line.startSeconds)}`}
+      >
+        {clock(line.startSeconds)}
+      </button>
+      <div className="min-w-0">
+        {(['script', 'roman'] as const)
+          .filter((which) => layer === 'both' || layer === which)
+          .map((which) => {
+            const text = which === 'script' ? line.textScript : line.textRoman;
+            const open = editingLayer === which;
+            if (open && onCorrect) {
+              return (
+                <Editor
+                  key={which}
+                  initial={text}
+                  lang={which === 'script' ? 'hi' : undefined}
+                  label={`Correct the ${which === 'script' ? 'Devanagari' : 'Hinglish'} of line ${line.index + 1}`}
+                  saving={saving}
+                  onCancel={() => setEditing(null)}
+                  onSave={(value) => void onCorrect(line.index, which, value).then(() => setEditing(null))}
+                />
+              );
+            }
+            const classes =
+              which === 'script'
+                ? 'text-[16px] leading-[1.7]'
+                : `text-[17px] leading-[1.55] ${layer === 'both' ? 'text-ink-2' : ''}`;
+            if (!onCorrect) {
+              return (
+                <p key={which} lang={which === 'script' ? 'hi' : undefined} className={classes}>
+                  {text}
+                </p>
+              );
+            }
+            return (
+              <p key={which} lang={which === 'script' ? 'hi' : undefined} className={classes}>
+                <button
+                  type="button"
+                  lang={which === 'script' ? 'hi' : undefined}
+                  onClick={() => setEditing({ index: line.index, layer: which })}
+                  onKeyDown={(event) => {
+                    if (event.key === 'e' || event.key === 'E')
+                      setEditing({ index: line.index, layer: which });
+                  }}
+                  title="Click to correct this line"
+                  aria-label={`Correct the ${which === 'script' ? 'Devanagari' : 'Hinglish'} of line ${line.index + 1}`}
+                  className="rounded-sm text-left hover:bg-surface-2 focus-visible:outline-accent"
+                >
+                  {text}
+                </button>
+              </p>
+            );
+          })}
+        {corrected && (
+          <span className="mt-1 inline-block rounded-full bg-accent-soft px-2 py-0.5 text-xs text-accent-strong">
+            corrected
+          </span>
+        )}
+      </div>
+    </li>
+  );
+});
+
+export const Lines = memo(function Lines({
   lines,
   layer,
-  currentTime,
+  activeIndex,
   onSeek,
   highlight,
   fadeIn = false,
@@ -104,7 +208,8 @@ export function Lines({
 }: {
   lines: Line[];
   layer: Layer;
-  currentTime: number;
+  /** The position in `lines` of the line being played; -1 for none. */
+  activeIndex: number;
   onSeek: (seconds: number) => void;
   highlight?: string;
   fadeIn?: boolean;
@@ -114,20 +219,8 @@ export function Lines({
   onCorrect?: (index: number, layer: CorrectionLayer, text: string) => Promise<unknown>;
   saving?: boolean;
 }) {
-  const [editing, setEditing] = useState<{ index: number; layer: CorrectionLayer } | null>(null);
-  // The line being played; between lines (a pause, or a moment opened from a search just before
-  // a line), the one about to start.
-  let activeIndex = lines.findIndex(
-    (line) => currentTime >= line.startSeconds && currentTime < line.endSeconds,
-  );
-  if (activeIndex < 0)
-    activeIndex = lines.findIndex(
-      (line) => line.startSeconds >= currentTime && line.startSeconds - currentTime <= 1,
-    );
-  const activeRef = useRef<HTMLLIElement>(null);
-  useEffect(() => {
-    activeRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-  }, [activeIndex]);
+  const [editing, setEditing] = useState<Editing>(null);
+  const activeLine = lines[activeIndex]?.index;
 
   const needle = highlight?.trim().toLowerCase() ?? '';
   const shown = needle
@@ -139,84 +232,22 @@ export function Lines({
   if (lines.length === 0) return null;
   return (
     <ol className="divide-y divide-line" aria-label="Transcript lines">
-      {shown.map((line) => {
-        const active = lines[activeIndex]?.index === line.index;
-        return (
-          <li
-            key={line.index}
-            ref={active ? activeRef : undefined}
-            aria-current={active ? 'true' : undefined}
-            className={`grid grid-cols-[auto_1fr] gap-x-4 px-3 py-3 ${active ? 'rounded-input bg-active-row' : ''} ${fadeIn ? 'fade-in' : ''}`}
-          >
-            <button
-              type="button"
-              onClick={() => onSeek(line.startSeconds)}
-              className="mt-0.5 font-mono text-sm tabular-nums text-link hover:underline"
-              aria-label={`Play from ${clock(line.startSeconds)}`}
-            >
-              {clock(line.startSeconds)}
-            </button>
-            <div className="min-w-0">
-              {(['script', 'roman'] as const)
-                .filter((which) => layer === 'both' || layer === which)
-                .map((which) => {
-                  const text = which === 'script' ? line.textScript : line.textRoman;
-                  const open = editing?.index === line.index && editing.layer === which;
-                  if (open && onCorrect) {
-                    return (
-                      <Editor
-                        key={which}
-                        initial={text}
-                        lang={which === 'script' ? 'hi' : undefined}
-                        label={`Correct the ${which === 'script' ? 'Devanagari' : 'Hinglish'} of line ${line.index + 1}`}
-                        saving={saving}
-                        onCancel={() => setEditing(null)}
-                        onSave={(value) =>
-                          void onCorrect(line.index, which, value).then(() => setEditing(null))
-                        }
-                      />
-                    );
-                  }
-                  const classes =
-                    which === 'script'
-                      ? 'text-[16px] leading-[1.7]'
-                      : `text-[17px] leading-[1.55] ${layer === 'both' ? 'text-ink-2' : ''}`;
-                  if (!onCorrect) {
-                    return (
-                      <p key={which} lang={which === 'script' ? 'hi' : undefined} className={classes}>
-                        {text}
-                      </p>
-                    );
-                  }
-                  return (
-                    <p key={which} lang={which === 'script' ? 'hi' : undefined} className={classes}>
-                      <button
-                        type="button"
-                        lang={which === 'script' ? 'hi' : undefined}
-                        onClick={() => setEditing({ index: line.index, layer: which })}
-                        onKeyDown={(event) => {
-                          if (event.key === 'e' || event.key === 'E')
-                            setEditing({ index: line.index, layer: which });
-                        }}
-                        title="Click to correct this line"
-                        aria-label={`Correct the ${which === 'script' ? 'Devanagari' : 'Hinglish'} of line ${line.index + 1}`}
-                        className="rounded-sm text-left hover:bg-surface-2 focus-visible:outline-accent"
-                      >
-                        {text}
-                      </button>
-                    </p>
-                  );
-                })}
-              {corrected?.has(line.index) && (
-                <span className="mt-1 inline-block rounded-full bg-accent-soft px-2 py-0.5 text-xs text-accent-strong">
-                  corrected
-                </span>
-              )}
-            </div>
-          </li>
-        );
-      })}
+      {shown.map((line) => (
+        <Row
+          key={line.index}
+          line={line}
+          layer={layer}
+          active={activeLine === line.index}
+          onSeek={onSeek}
+          fadeIn={fadeIn}
+          corrected={corrected?.has(line.index) ?? false}
+          editingLayer={editing?.index === line.index ? editing.layer : null}
+          setEditing={setEditing}
+          onCorrect={onCorrect}
+          saving={saving}
+        />
+      ))}
       {shown.length === 0 && <li className="px-3 py-6 text-ink-3">No line contains “{highlight}”.</li>}
     </ol>
   );
-}
+});

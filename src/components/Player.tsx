@@ -20,6 +20,19 @@ interface Peaks {
 }
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2];
+const CONTROL_ROLES = ['button', 'checkbox', 'radio', 'switch'];
+
+/** The audio a link points to, without the signature and expiry of its query. */
+function withoutQuery(url: string): string {
+  return url.split(/[?#]/)[0]!;
+}
+
+/** A control Space activates: a button, a link, or anything with a button-like role. */
+function isControl(target: HTMLElement): boolean {
+  return (
+    ['BUTTON', 'A'].includes(target.tagName) || CONTROL_ROLES.includes(target.getAttribute('role') ?? '')
+  );
+}
 
 export const Player = forwardRef<
   PlayerHandle,
@@ -40,6 +53,16 @@ export const Player = forwardRef<
   const [speed, setSpeed] = useState(1);
   const [error, setError] = useState<string | null>(null);
 
+  // The links are signed and expire, so each refetch of the recording brings new ones for the same
+  // audio. The player is built once per audio (the links without their query); the latest links are
+  // kept here, for a reload when an expired one fails.
+  const latest = useRef({ audioUrl, peaksUrl, durationSeconds, onTime, startAt });
+  useEffect(() => {
+    latest.current = { audioUrl, peaksUrl, durationSeconds, onTime, startAt };
+  });
+  const media = `${withoutQuery(audioUrl)} ${peaksUrl ? withoutQuery(peaksUrl) : ''}`;
+  const ready = useRef(false);
+
   useImperativeHandle(ref, () => ({
     seek: (seconds) => {
       surfer.current?.setTime(seconds);
@@ -50,6 +73,11 @@ export const Player = forwardRef<
   useEffect(() => {
     if (!container.current) return;
     let cancelled = false;
+    const { audioUrl, peaksUrl, durationSeconds, startAt } = latest.current;
+    let loaded = audioUrl;
+    let peaks: number[][] | undefined;
+    ready.current = false;
+    setError(null);
     const styles = getComputedStyle(document.documentElement);
     const wave = new WaveSurfer({
       container: container.current,
@@ -68,16 +96,44 @@ export const Player = forwardRef<
     wave.on('finish', () => setPlaying(false));
     wave.on('ready', (d) => {
       setDuration(d);
-      if (startAt > 0 && startAt < d) wave.setTime(startAt);
+      if (!ready.current && startAt > 0 && startAt < d) wave.setTime(startAt);
+      ready.current = true;
     });
     wave.on('timeupdate', (t) => {
-      setTime(t);
-      onTime(t);
+      // The clock shows whole seconds: a few updates a second are plenty.
+      setTime(Math.floor(t * 4) / 4);
+      latest.current.onTime(t);
     });
-    wave.on('error', (e) => setError(e instanceof Error ? e.message : 'The audio could not be loaded.'));
+    let reloading = false;
+    const failed = (e: unknown) => {
+      // The error event and the load's own rejection both land here; one reload at a time.
+      if (cancelled || reloading) return;
+      // The link expired and the recording has a fresh one: load it where the player stood.
+      const fresh = latest.current.audioUrl;
+      if (fresh !== loaded) {
+        loaded = fresh;
+        reloading = true;
+        const at = wave.getCurrentTime();
+        const wasPlaying = wave.isPlaying();
+        wave
+          .load(fresh, peaks, latest.current.durationSeconds || undefined)
+          .then(() => {
+            reloading = false;
+            if (cancelled) return;
+            wave.setTime(at);
+            if (wasPlaying) void wave.play();
+          })
+          .catch((again: unknown) => {
+            reloading = false;
+            failed(again);
+          });
+        return;
+      }
+      setError(e instanceof Error ? e.message : 'The audio could not be loaded.');
+    };
+    wave.on('error', failed);
 
     (async () => {
-      let peaks: number[][] | undefined;
       if (peaksUrl) {
         try {
           const body = (await (await fetch(peaksUrl)).json()) as Peaks;
@@ -90,7 +146,7 @@ export const Player = forwardRef<
       try {
         await wave.load(audioUrl, peaks, durationSeconds || undefined);
       } catch (e) {
-        if (!cancelled) setError(e instanceof Error ? e.message : 'The audio could not be loaded.');
+        failed(e);
       }
     })();
 
@@ -99,13 +155,25 @@ export const Player = forwardRef<
       wave.destroy();
       surfer.current = null;
     };
-  }, [audioUrl, peaksUrl, durationSeconds, onTime, startAt]);
+  }, [media]);
+
+  // A new moment to stand at in the same audio (?t= changed): move there without rebuilding.
+  useEffect(() => {
+    if (ready.current && startAt > 0) surfer.current?.setTime(startAt);
+  }, [startAt]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement;
-      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable) return;
+      if (
+        ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) ||
+        target.isContentEditable ||
+        target.closest?.('[contenteditable]:not([contenteditable="false"])')
+      )
+        return;
       if (event.code === 'Space') {
+        // Space presses a focused button, link, radio or switch; it plays only from elsewhere.
+        if (isControl(target)) return;
         event.preventDefault();
         void surfer.current?.playPause();
       } else if (event.key === 'ArrowRight') surfer.current?.skip(5);

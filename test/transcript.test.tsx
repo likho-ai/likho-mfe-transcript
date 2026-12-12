@@ -243,9 +243,55 @@ describe('the transcript page', () => {
       }),
     });
     page(client);
-    expect(await screen.findByRole('heading', { name: /Transcribing/ })).toBeInTheDocument();
+    const heading = await screen.findByRole('heading', { name: /Transcribing/ });
+    // Only the short status is announced, not the whole banner with its streaming lines.
+    expect(heading.closest('section')).not.toHaveAttribute('aria-live');
+    expect(screen.getByRole('status')).toHaveTextContent('Transcribing');
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Transcribe' })).not.toBeInTheDocument();
+  });
+
+  it('says why a job could not be cancelled, and offers a viewer no Cancel', async () => {
+    const job = {
+      id: 'job_1',
+      status: 'running',
+      progressSeconds: 20,
+      totalSeconds: 61.5,
+      recordingId: 'rec_1',
+      modelRegistryId: '',
+      languagePolicy: 'auto',
+      force: false,
+      errorCode: '',
+      errorMessage: '',
+      transcriptId: '',
+      createdAt: '',
+      startedAt: null,
+      finishedAt: null,
+    };
+    const { client } = fakeApi({
+      Recording: () => ({ recording: recording('transcribing', { jobs: [job] }) }),
+      CancelJob: () => new Error('The job has already finished.'),
+    });
+    const view = page(client);
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Cancel' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('The job has already finished.');
+    view.unmount();
+
+    const viewer = fakeApi({
+      Me: () => ({
+        me: {
+          id: 'usr_2',
+          email: 'v@example.test',
+          name: 'Vee',
+          role: 'viewer',
+          workspace: { id: 'wsp_1', name: 'W' },
+        },
+      }),
+      Recording: () => ({ recording: recording('transcribing', { jobs: [job] }) }),
+    });
+    page(viewer.client);
+    expect(await screen.findByRole('heading', { name: /Transcribing/ })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument());
   });
 
   it('shows a viewer the transcript without the ways to change it', async () => {
@@ -341,15 +387,28 @@ describe('the transcript page', () => {
     expect(within(panel).getByText('Positive')).toBeInTheDocument();
     expect(within(panel).getByText('Ashwagandha')).toBeInTheDocument();
     expect(within(panel).getByText(/Score 9 \/ 10/)).toBeInTheDocument();
-    const checks = within(within(panel).getByRole('list', { name: 'Checks' })).getAllByRole('listitem');
+    // At first only the missed checks, with the counts; all of them on request, missed first.
+    expect(within(panel).getByText('1 met · 1 missed · 1 could not tell')).toBeInTheDocument();
+    const checkList = () =>
+      within(within(panel).getByRole('list', { name: 'Checks' })).getAllByRole('listitem');
+    expect(checkList()).toHaveLength(1);
+    expect(checkList()[0]).toHaveTextContent('Closed the call properly');
+    const user = userEvent.setup();
+    await user.click(within(panel).getByRole('button', { name: 'Show all 3 checks' }));
+    const checks = checkList();
     expect(checks).toHaveLength(3);
-    expect(checks[0]).toHaveTextContent('Yes');
-    expect(checks[0]).toHaveTextContent('Greeted the customer');
-    expect(checks[0]).toHaveTextContent('namaste');
-    expect(checks[1]).toHaveTextContent('No');
-    expect(within(panel).getByText('The need was handled')).toBeInTheDocument();
+    expect(checks[0]).toHaveTextContent('No');
+    expect(checks[1]).toHaveTextContent('Yes');
+    expect(checks[1]).toHaveTextContent('Greeted the customer');
+    expect(checks[1]).toHaveTextContent('namaste');
+    // The scored points stay folded until asked for.
+    expect(within(panel).queryByRole('list', { name: 'Scored points' })).not.toBeInTheDocument();
+    await user.click(within(panel).getByRole('button', { name: 'Show score details (1)' }));
+    expect(within(panel).getByRole('list', { name: 'Scored points' })).toHaveTextContent(
+      'The need was handled',
+    );
 
-    await userEvent.setup().click(within(panel).getByRole('button', { name: 'Analyse again' }));
+    await user.click(within(panel).getByRole('button', { name: 'Analyse again' }));
     expect(await within(panel).findByText('Mixed')).toBeInTheDocument();
     expect(calls.find((c) => c.name === 'AnalyseRecording')?.variables).toEqual({ id: 'rec_1', force: true });
   });

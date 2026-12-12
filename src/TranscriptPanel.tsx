@@ -15,9 +15,10 @@ import {
   type Layer,
 } from '@likho-ai/web-sdk';
 import { Download } from 'lucide-react';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { LayerToggle, Lines } from './components/Lines';
 import { Player, type PlayerHandle } from './components/Player';
+import { useActiveLine } from './lib/active';
 import { CHIP, clock, languageName } from './lib/format';
 import './app.css';
 
@@ -44,9 +45,11 @@ export default function TranscriptPanel({ recordingId, externalId, startAt = 0 }
   const transcript = useTranscript(rec?.latestTranscriptId || null);
   const [layer, setLayer] = useState<Layer>('roman');
   const [find, setFind] = useState('');
-  const [time, setTime] = useState(startAt);
   const player = useRef<PlayerHandle>(null);
-  const onTime = useCallback((seconds: number) => setTime(seconds), []);
+  const lines = useMemo(() => transcript.data?.segments ?? [], [transcript.data]);
+  // Renders again when the line being played changes, not on every frame of the player.
+  const { activeIndex, onTime } = useActiveLine(lines, startAt);
+  const onSeek = useCallback((seconds: number) => player.current?.seek(seconds), []);
 
   if (lookup.isPending) {
     return (
@@ -81,7 +84,6 @@ export default function TranscriptPanel({ recordingId, externalId, startAt = 0 }
   }
   const chip = CHIP[rec.status];
   const english = transcript.data?.language.decodedAs === 'en';
-  const lines = transcript.data?.segments ?? [];
   const busy = ['queued', 'transcribing'].includes(rec.status);
   const download = (kind: 'txt' | 'srt') => {
     const base = rec.originalName.replace(/\.[^.]+$/, '');
@@ -166,8 +168,8 @@ export default function TranscriptPanel({ recordingId, externalId, startAt = 0 }
             <Lines
               lines={lines}
               layer={english ? 'roman' : layer}
-              currentTime={time}
-              onSeek={(s) => player.current?.seek(s)}
+              activeIndex={activeIndex}
+              onSeek={onSeek}
               highlight={find}
             />
           )}

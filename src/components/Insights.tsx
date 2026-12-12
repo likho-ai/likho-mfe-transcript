@@ -12,6 +12,7 @@ import {
   type RecordingLive,
 } from '@likho-ai/web-sdk';
 import { RefreshCw } from 'lucide-react';
+import { useState } from 'react';
 
 export const SENTIMENT: Record<string, string> = {
   positive: 'Positive',
@@ -106,8 +107,23 @@ export function InsightsPanel({ recordingId, latestTranscriptId, live, canChange
   );
 }
 
+/** A summary longer than this is shown in four lines first, with "Read more". */
+const LONG_SUMMARY = 240;
+const TOGGLE = 'text-sm font-medium text-link hover:underline';
+
+/** The checks the call missed come first: they are what an auditor acts on. */
+const ORDER: Record<string, number> = { no: 0, yes: 1, na: 2 };
+
 function Body({ data, stale }: { data: Insights; stale: boolean }) {
   const ratio = data.scoreMax > 0 ? Math.min(1, data.scoreTotal / data.scoreMax) : 0;
+  const [fullSummary, setFullSummary] = useState(false);
+  const [scoreDetails, setScoreDetails] = useState(false);
+  const [allChecks, setAllChecks] = useState(false);
+  const longSummary = data.summary.length > LONG_SUMMARY;
+  const count = (answer: string) => data.checks.filter((c) => c.answer === answer).length;
+  const missed = count('no');
+  const sorted = [...data.checks].sort((a, b) => (ORDER[a.answer] ?? 3) - (ORDER[b.answer] ?? 3));
+  const shown = allChecks ? sorted : sorted.filter((c) => c.answer === 'no');
   return (
     <div className="mt-3 space-y-4 text-sm">
       {stale && (
@@ -115,7 +131,22 @@ function Body({ data, stale }: { data: Insights; stale: boolean }) {
           Made from version {data.transcriptVersion} of the transcript; the call has a newer one.
         </p>
       )}
-      <p>{data.summary}</p>
+      <div>
+        <p id="insights-summary" className={longSummary && !fullSummary ? 'line-clamp-4' : undefined}>
+          {data.summary}
+        </p>
+        {longSummary && (
+          <button
+            type="button"
+            className={`mt-1 ${TOGGLE}`}
+            aria-expanded={fullSummary}
+            aria-controls="insights-summary"
+            onClick={() => setFullSummary((v) => !v)}
+          >
+            {fullSummary ? 'Show less' : 'Read more'}
+          </button>
+        )}
+      </div>
       <div className="flex flex-wrap items-center gap-2">
         <Tag>{SENTIMENT[data.sentiment] ?? data.sentiment}</Tag>
         {data.intent && <Tag>{data.intent}</Tag>}
@@ -126,7 +157,23 @@ function Body({ data, stale }: { data: Insights; stale: boolean }) {
       {data.scoreMax > 0 && (
         <div>
           <Meter label={`Score ${number(data.scoreTotal)} / ${number(data.scoreMax)}`} value={ratio} />
-          <ul className="mt-2 space-y-1.5" aria-label="Scored points">
+          {data.scores.length > 0 && (
+            <button
+              type="button"
+              className={`mt-1 ${TOGGLE}`}
+              aria-expanded={scoreDetails}
+              aria-controls="insights-scores"
+              onClick={() => setScoreDetails((v) => !v)}
+            >
+              {scoreDetails ? 'Hide score details' : `Show score details (${data.scores.length})`}
+            </button>
+          )}
+          <ul
+            id="insights-scores"
+            hidden={!scoreDetails}
+            className="mt-2 space-y-1.5"
+            aria-label="Scored points"
+          >
             {data.scores.map((point) => (
               <li key={point.key} className="flex justify-between gap-3">
                 <span>
@@ -144,8 +191,12 @@ function Body({ data, stale }: { data: Insights; stale: boolean }) {
       {data.checks.length > 0 && (
         <div>
           <h3 className="font-medium">Checks</h3>
-          <ul className="mt-1 divide-y divide-line" aria-label="Checks">
-            {data.checks.map((check) => {
+          <p className="text-ink-2">
+            {count('yes')} met · {missed} missed · {count('na')} could not tell
+          </p>
+          {!allChecks && missed === 0 && <p className="mt-1 text-ink-3">No check was missed.</p>}
+          <ul id="insights-checks" className="mt-1 divide-y divide-line" aria-label="Checks">
+            {shown.map((check) => {
               const answer = ANSWER[check.answer] ?? ANSWER.na!;
               return (
                 <li key={check.key} className="flex gap-3 py-1.5">
@@ -164,6 +215,17 @@ function Body({ data, stale }: { data: Insights; stale: boolean }) {
               );
             })}
           </ul>
+          {missed < data.checks.length && (
+            <button
+              type="button"
+              className={`mt-1 ${TOGGLE}`}
+              aria-expanded={allChecks}
+              aria-controls="insights-checks"
+              onClick={() => setAllChecks((v) => !v)}
+            >
+              {allChecks ? 'Show missed checks only' : `Show all ${data.checks.length} checks`}
+            </button>
+          )}
         </div>
       )}
       <p className="text-xs text-ink-3">
